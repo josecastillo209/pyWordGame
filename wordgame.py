@@ -1,7 +1,10 @@
 import time
 import tkinter as tk
 from puzzle_generator import load_words, generate_puzzle
-
+from database import (
+    get_or_create_player, update_player_name,
+    record_solved_puzzle, get_player_stats
+)
 # ===== Load words =====
 ALL_WORDS = load_words("words.txt")
 
@@ -30,6 +33,63 @@ RULES_TEXT = """Find the hidden 5-letter words in the crossword.
 
 Example: if you enter APPLE and it is one of the hidden words, the grid shows A P P L E. Those letters help you solve the words that cross it."""
 
+def show_profile(root):
+    player_id, name = get_or_create_player()
+    stats = get_player_stats(player_id)
+
+    win = tk.Toplevel(root)
+    win.title("Player Profile")
+    win.geometry("480x560")
+    win.resizable(False, False)
+    win.transient(root)
+
+    tk.Label(win, text="Profile", font=("Arial", 20, "bold")).pack(pady=(16, 8))
+
+    name_frame = tk.Frame(win)
+    name_frame.pack(pady=5)
+    tk.Label(name_frame, text="Name:", font=("Arial", 12)).pack(side="left")
+    name_var = tk.StringVar(value=name)
+    name_entry = tk.Entry(name_frame, textvariable=name_var, font=("Arial", 12), width=20)
+    name_entry.pack(side="left", padx=5)
+
+    def save_name():
+        new_name = name_var.get().strip() or "Player"
+        update_player_name(player_id, new_name)
+        name_var.set(new_name)
+
+    tk.Button(name_frame, text="Save", command=save_name).pack(side="left", padx=5)
+
+    tk.Label(win, text=f"Total Solved: {stats['total']}", font=("Arial", 13, "bold")).pack(pady=(15, 5))
+
+    diff_text = "  ".join(
+        f"{d.capitalize()}: {stats['by_difficulty'].get(d, 0)}"
+        for d in ["easy", "normal", "hard"]
+    )
+    tk.Label(win, text=diff_text, font=("Arial", 12)).pack(pady=(0, 10))
+
+    tk.Label(win, text="History", font=("Arial", 14, "bold")).pack(anchor="w", padx=20)
+
+    list_frame = tk.Frame(win)
+    list_frame.pack(fill="both", expand=True, padx=20, pady=5)
+
+    scrollbar = tk.Scrollbar(list_frame)
+    scrollbar.pack(side="right", fill="y")
+
+    history_list = tk.Listbox(list_frame, font=("Consolas", 11), yscrollcommand=scrollbar.set)
+    history_list.pack(side="left", fill="both", expand=True)
+    scrollbar.config(command=history_list.yview)
+
+    for row in stats["history"]:
+        mins, secs = divmod(row["time_seconds"], 60)
+        line = f"{row['solved_at'][:16]}  {row['difficulty']:6}  Score {row['total_score']:3}  {row['guesses']:2}g  {mins:02d}:{secs:02d}"
+        history_list.insert(tk.END, line)
+
+    tk.Button(win, text="Close", font=("Arial", 12), width=12, command=win.destroy).pack(pady=12)
+
+def calculate_total_score(words_data):
+    """Sum the letter-value scores of all words in the puzzle."""
+    from puzzle_generator import word_score
+    return sum(word_score(w["word"]) for w in words_data)
 
 def show_rules(root):
     """Open a window with the game rules. Focus the existing one if it is already open."""
@@ -71,7 +131,7 @@ def format_elapsed(seconds):
     return f"{minutes:02d}:{secs:02d}"
 
 
-def create_game(root, words_data, on_restart, on_quit=None, output_fn=print):
+def create_game(root, words_data, on_restart, difficulty="normal", on_quit=None, output_fn=print):
     """Builds the actual game screen inside the given parent."""
     game_frame = tk.Frame(root)
 
@@ -126,13 +186,6 @@ def create_game(root, words_data, on_restart, on_quit=None, output_fn=print):
     grid_frame = tk.Frame(game_frame, padx=20, pady=15)
     grid_frame.pack()
 
-    restart_btn = tk.Button(
-        game_frame,
-        text="Restart",
-        font=("Arial", 14, "bold"),
-        width=12,
-        command=on_restart,
-    )
 
     def show_completion(message):
         elapsed = stop_timer()
@@ -141,9 +194,16 @@ def create_game(root, words_data, on_restart, on_quit=None, output_fn=print):
         if not announced[0]:
             announced[0] = True
             output_fn(text)
-        if not restart_btn.winfo_ismapped():
-            restart_btn.pack(pady=(0, 8), before=grid_frame)
-
+            # Record the solved puzzle
+            player_id, _ = get_or_create_player()
+            total_score = calculate_total_score(words_data)
+        record_solved_puzzle(
+            player_id, 
+            difficulty,          # you need to pass difficulty into create_gametotal_score,
+            guesses[0],
+            int(elapsed)
+        )
+       
     # Background grid
     background_grid = [[None for _ in range(5)] for _ in range(5)]
     for word_info in words_data:
@@ -375,6 +435,7 @@ def create_game(root, words_data, on_restart, on_quit=None, output_fn=print):
             show_completion("Game Complete! (Revealed)")
 
     tk.Button(button_frame, text="Quit (Reveal All)", command=reveal_all, font=("Arial", 12), width=14, pady=4).pack(side="left", padx=8)
+    tk.Button(button_frame, text="Restart", font=("Arial", 12), width=14, pady=4, command=on_restart).pack(side="left", padx=8)
     tk.Button(button_frame, text="Rules", command=lambda: show_rules(root), font=("Arial", 12)).pack(side="left", padx=5)
 
 
@@ -469,6 +530,16 @@ def create_start_screen(root, on_start):
     )
     rules_btn.pack(pady=12)
 
+    profile_btn = tk.Button(
+        start_frame,
+        text="Profile",
+        font=("Arial", 16),
+        width=15,
+        height=2,
+        command=lambda: show_profile(root)
+)
+    profile_btn.pack(pady=12)
+
     return start_frame
 
 
@@ -507,7 +578,7 @@ def main():
             new_start.pack(fill="both", expand=True)
 
         # Create and show the game
-        game_frame = create_game(root, words_data, restart)
+        game_frame = create_game(root, words_data, restart, difficulty=difficulty)
         game_frame.pack(fill="both", expand=True)
 
     # Create start screen
